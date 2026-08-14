@@ -805,13 +805,16 @@ endif()
 find_package(EXPAT)
 
 if (NOT EXPAT_FOUND)
-    add_library(expat STATIC
-        ${LIBDIR}/expat/xmlparse.c
-        ${LIBDIR}/expat/xmlrole.c
-        ${LIBDIR}/expat/xmltok.c
-    )
+    # expat is vendored at deps_src/expat, and add_subdirectory(deps_src) below
+    # creates the "expat" target. Defining it here as well collides:
+    #   add_library cannot create target "expat" because another target with the
+    #   same name already exists.
+    # The old fallback also pointed at ${LIBDIR}/expat, i.e. src/expat, which no
+    # longer exists — expat moved to deps_src. This path is normally invisible
+    # because find_package(EXPAT) finds a system copy; on a machine without one
+    # it is the only path taken.
     set(EXPAT_FOUND 1)
-    set(EXPAT_INCLUDE_DIRS ${LIBDIR}/expat/)
+    set(EXPAT_INCLUDE_DIRS ${PROJECT_SOURCE_DIR}/deps_src/expat)
     set(EXPAT_LIBRARIES expat)
 endif ()
 

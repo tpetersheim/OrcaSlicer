@@ -32,6 +32,12 @@ orcaslicer_add_cmake_project(Boost
     CMAKE_ARGS
         -DBOOST_EXCLUDE_LIBRARIES:STRING=contract|fiber|numpy|stacktrace|wave|test
         -DBOOST_LOCALE_ENABLE_ICU:BOOL=OFF # do not link to libicu, breaks compatibility between distros
+        # Boost.Locale defaults this to ${Iconv_FOUND}, so any iconv that happens to be
+        # visible at Boost-build time (a MinGW one from Strawberry Perl, say) silently
+        # enables the backend and bakes an unconditional find_dependency(Iconv) into
+        # boost_locale-config.cmake — which then fails the app configure under MSVC.
+        # Windows has the winapi and std backends; iconv is not wanted here.
+        -DBOOST_LOCALE_ENABLE_ICONV:BOOL=OFF
         -DBUILD_TESTING:BOOL=OFF
         -DBOOST_IOSTREAMS_ENABLE_BZIP2:BOOL=OFF # avoid libbz2 soname differences in AppImage builds
         -DBOOST_IOSTREAMS_ENABLE_ZSTD:BOOL=OFF

@@ -6,8 +6,11 @@
 #include <slic3r/GUI/GUI_App.hpp>
 #include <slic3r/GUI/Plater.hpp>
 
+#include <boost/log/trivial.hpp>
+
 #include <memory>
 #include <stdexcept>
+#include <string>
 
 namespace py = pybind11;
 
@@ -49,7 +52,43 @@ void host_bindings::register_app(py::module_& host)
         .def("model", static_cast<Model& (GUI::Plater::*)()>(&GUI::Plater::model), py::return_value_policy::reference_internal)
         .def("is_project_dirty", &GUI::Plater::is_project_dirty)
         .def("is_presets_dirty", &GUI::Plater::is_presets_dirty)
-        .def("inside_snapshot_capture", &GUI::Plater::inside_snapshot_capture);
+        .def("inside_snapshot_capture", &GUI::Plater::inside_snapshot_capture)
+        .def("take_snapshot", static_cast<void (GUI::Plater::*)(const std::string&)>(&GUI::Plater::take_snapshot),
+             py::arg("name"),
+             "Push an undo snapshot. UI thread only.")
+        .def("undo", &GUI::Plater::undo, "Undo the last snapshot that modified the project. UI thread only.")
+        .def("redo", &GUI::Plater::redo, "Redo. UI thread only.")
+        .def("can_undo", &GUI::Plater::can_undo)
+        .def("can_redo", &GUI::Plater::can_redo)
+        .def("undo_label", [](GUI::Plater& plater) {
+            std::string text;
+            plater.undo_redo_topmost_string_getter(true, text);
+            return text;
+        }, "Name of the snapshot Ctrl+Z would restore, or empty.")
+        .def("update", &GUI::Plater::update,
+             py::arg("consider_update_flag") = false,
+             py::arg("force_background_processing_update") = false,
+             "Refresh the 3D scene and invalidate a stale slice.");
+
+    host.def("call_after", [](py::object callback) {
+        if (wxTheApp == nullptr)
+            throw std::runtime_error("OrcaSlicer application is not initialized");
+        // py::object must be destroyed with the GIL held. wx destroys the
+        // CallAfter functor *after* the lambda returns, so drop the handle
+        // inside the lambda rather than letting the capture's destructor run
+        // without the GIL (that ACCESS_VIOLATIONed python312 during init).
+        auto cb = std::make_shared<py::object>(std::move(callback));
+        GUI::wxGetApp().CallAfter([cb]() mutable {
+            py::gil_scoped_acquire acquire;
+            try {
+                (*cb)();
+            } catch (const py::error_already_set& ex) {
+                BOOST_LOG_TRIVIAL(error) << "orca.host.call_after callback failed: " << ex.what();
+            }
+            cb.reset();
+        });
+    }, py::arg("callback"),
+       "Queue a Python callable on the UI thread. Safe to call from a worker.");
 
     host.def("plater", &current_plater, py::return_value_policy::reference);
     host.def("model", []() -> Model& {

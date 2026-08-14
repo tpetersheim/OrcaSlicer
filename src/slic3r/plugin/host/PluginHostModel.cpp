@@ -3,15 +3,49 @@
 #include "slic3r/plugin/PluginBindingUtils.hpp"
 
 #include <libslic3r/Model.hpp>
+#include <slic3r/GUI/GUI.hpp>
+#include <slic3r/GUI/GUI_App.hpp>
+#include <slic3r/GUI/Plater.hpp>
 
 #include <pybind11/stl.h>
 
 #include <memory>
+#include <stdexcept>
 #include <string>
 
 namespace py = pybind11;
 
 namespace Slic3r {
+namespace {
+
+GUI::Plater* require_plater()
+{
+    if (wxTheApp == nullptr)
+        throw std::runtime_error("OrcaSlicer application is not initialized");
+    GUI::Plater* plater = GUI::wxGetApp().plater();
+    if (plater == nullptr)
+        throw std::runtime_error("Plater is not available");
+    return plater;
+}
+
+// Snapshot, rotate, reseat, refresh — the same sequence Plater::orient() and
+// GizmoObjectManipulation use. OrientJob itself does not take a snapshot; its
+// callers do (Plater.cpp:11877 "Orient", 18337 "Optimize Rotation"). A plugin
+// rotation that skipped the snapshot would not be Ctrl+Z-able.
+void apply_instance_rotation(ModelInstance& instance, const Vec3d& rotation)
+{
+    ModelObject* object = instance.get_object();
+    if (object == nullptr)
+        throw std::runtime_error("instance has no parent object");
+    GUI::Plater* plater = require_plater();
+    plater->take_snapshot("Rotate instance");
+    instance.set_rotation(rotation);
+    object->invalidate_bounding_box();
+    object->ensure_on_bed();
+    plater->update();
+}
+
+} // namespace
 
 // The scene/document graph: Model -> ModelObject -> ModelInstance/ModelVolume.
 // Everything is bound py::nodelete — non-owning references into a graph owned
@@ -109,7 +143,24 @@ void host_bindings::register_model(py::module_& host)
             if (object == nullptr)
                 return BoundingBoxf3();
             return object->instance_bounding_box(instance);
-        });
+        })
+        // Absolute Euler rotation in radians about X, Y and Z. Takes an undo
+        // snapshot first (stock auto-orient is undoable for the same reason:
+        // Plater::orient() snapshots, OrientJob does not), reseats on the bed,
+        // and refreshes the plater so the 3D view and any prior slice update.
+        // UI thread only — the model graph is not thread-safe.
+        .def("set_rotation", [](ModelInstance& instance, double x, double y, double z) {
+            apply_instance_rotation(instance, Vec3d(x, y, z));
+        }, py::arg("x"), py::arg("y"), py::arg("z"),
+           "Set this instance's rotation in radians about X, Y and Z. Takes an "
+           "undo snapshot, re-seats the object on the bed, and refreshes the "
+           "plater. UI thread only.")
+        // Relative form, for nudging an existing rotation.
+        .def("rotate_by", [](ModelInstance& instance, double x, double y, double z) {
+            apply_instance_rotation(instance, instance.get_rotation() + Vec3d(x, y, z));
+        }, py::arg("x"), py::arg("y"), py::arg("z"),
+           "Rotate this instance by the given radians about X, Y and Z, relative "
+           "to its current rotation. Takes an undo snapshot. UI thread only.");
 
     py::class_<ModelObject, std::unique_ptr<ModelObject, py::nodelete>>(host, "ModelObject")
         .def("id", [](const ModelObject& object) { return object.id().id; })

@@ -68,7 +68,16 @@ void host_bindings::register_app(py::module_& host)
         .def("update", &GUI::Plater::update,
              py::arg("consider_update_flag") = false,
              py::arg("force_background_processing_update") = false,
-             "Refresh the 3D scene and invalidate a stale slice.");
+             "Refresh the 3D scene and invalidate a stale slice.")
+        // update() only refreshes the scene; with background processing off it
+        // starts no slice at all, so a plugin that wants to check its own work
+        // has nothing to check. reslice() is what the Slice button calls.
+        .def("reslice", &GUI::Plater::reslice,
+             "Start slicing the current plate, as the Slice button does. "
+             "Returns immediately; slicing runs on the background process. "
+             "UI thread only.")
+        .def("is_slicing", &GUI::Plater::is_background_process_slicing,
+             "True while the background slicing process is running.");
 
     host.def("call_after", [](py::object callback) {
         if (wxTheApp == nullptr)

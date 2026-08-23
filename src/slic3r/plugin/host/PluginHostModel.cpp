@@ -9,6 +9,7 @@
 
 #include <pybind11/stl.h>
 
+#include <algorithm>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -250,6 +251,61 @@ void host_bindings::register_model(py::module_& host)
         .def("is_mm_painted", &Model::is_mm_painted)
         .def("is_fuzzy_skin_painted", &Model::is_fuzzy_skin_painted)
         .def("current_plate_index", [](const Model& model) { return model.curr_plate_index; })
+        // Colour changes for the current plate, as {print_z, color, extruder}.
+        // This is the single-nozzle "swap filament at this height" feature the
+        // slicer emits as M600 — not per-triangle painting, which lives in
+        // mmu_segmentation_facets and is not exposed here.
+        .def("color_changes", [](const Model& model) {
+            py::list items;
+            const CustomGCode::Info info = model.get_curr_plate_custom_gcodes();
+            for (const CustomGCode::Item& item : info.gcodes) {
+                if (item.type != CustomGCode::ColorChange)
+                    continue;
+                py::dict entry;
+                entry["print_z"]  = item.print_z;
+                entry["color"]    = item.color;
+                entry["extruder"] = item.extruder;
+                items.append(entry);
+            }
+            return items;
+        }, "Colour changes on the current plate, ascending by height.")
+        .def("set_color_changes", [](Model& model, const py::list& changes) {
+            GUI::Plater* plater = require_plater();
+
+            CustomGCode::Info info;
+            // SingleExtruder is what a colour change means on one nozzle: the
+            // print pauses and the operator swaps filament. The other modes
+            // describe tool changes, which this is not.
+            info.mode = CustomGCode::SingleExtruder;
+            for (const auto& handle : changes) {
+                const py::dict change = handle.cast<py::dict>();
+                CustomGCode::Item item;
+                item.print_z  = change["print_z"].cast<double>();
+                item.type     = CustomGCode::ColorChange;
+                item.extruder = change.contains("extruder")
+                                    ? change["extruder"].cast<int>() : 1;
+                item.color    = change.contains("color")
+                                    ? change["color"].cast<std::string>() : std::string();
+                info.gcodes.push_back(item);
+            }
+            // The slicer assumes ascending print_z; an unsorted list would fire
+            // the changes in the wrong order.
+            std::sort(info.gcodes.begin(), info.gcodes.end());
+
+            plater->take_snapshot("Set colour changes");
+            model.plates_custom_gcodes[model.curr_plate_index] = info;
+            // Deliberately no update_slice_result_valid_state(false): the GUI
+            // invalidates the slice for ToolChange/Custom/Template/PausePrint
+            // but NOT for ColorChange, because a colour change is applied when
+            // G-code is written rather than during slicing. Invalidating would
+            // force a pointless re-slice on every colour edit.
+            plater->update();
+            return static_cast<int>(info.gcodes.size());
+        }, py::arg("changes"),
+           "Replace the current plate's colour changes with a list of "
+           "{print_z, color, extruder} dicts. Sorted by height, undoable via the "
+           "Plater snapshot 'Set colour changes'. UI thread only. Returns the "
+           "number set.")
         .def("designer", [](const Model& model) {
             return model.design_info ? model.design_info->Designer : std::string();
         })
